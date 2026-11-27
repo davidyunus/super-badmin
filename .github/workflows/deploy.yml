@@ -20,6 +20,8 @@ jobs:
           cache: npm
       - run: npm install
       - run: npm run build
+        env:
+          VITE_LIVE_API_URL: https://api.davidyunus.dev
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with:

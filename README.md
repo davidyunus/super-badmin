@@ -64,7 +64,9 @@ npm run worker:dev
 npm run dev
 ```
 
-The deployed frontend uses the live Worker automatically. To use another Worker URL, set `VITE_LIVE_API_URL` before building.
+The deployed frontend connects to `https://api.davidyunus.dev`; to use another
+Worker URL, set `VITE_LIVE_API_URL` before building. The Worker custom domain is
+declared in `wrangler.toml`.
 
 Shared room state, including that room's player roster, is stored by the Worker
 and is authoritative while a room is joined. A new room starts with the roster

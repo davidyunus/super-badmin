@@ -2,6 +2,10 @@ name = "super-badmin-api"
 main = "worker/index.ts"
 compatibility_date = "2026-08-28"
 
+[[routes]]
+pattern = "api.davidyunus.dev"
+custom_domain = true
+
 [durable_objects]
 bindings = [
   { name = "SESSIONS", class_name = "SessionRoom" }
