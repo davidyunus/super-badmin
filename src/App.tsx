@@ -96,33 +96,24 @@ function pruneInactivePlayers(session: Session, players: Player[]): Session {
     .filter((match): match is Match => match !== null);
   return { ...session, matches, baseMatches, stats: statsForMatches(matches, activePlayers(players)) };
 }
-function fillAvailabilityGaps(session: Session, players: Player[]): Session {
-  const active = activePlayers(players);
-  const activeNames = new Set(active.map((player) => player.name));
+function rescheduleUnplayedMatches(session: Session, players: Player[]): Session {
   const matches = baseMatchesWithScores(session);
-  const keptMatches = matches.filter(
-    (match) =>
-      isMatchPlayed(match) ||
-      [...match.teamA, ...match.teamB].every((name) => activeNames.has(name))
+  const completed = matches.filter(isMatchPlayed);
+  const unplayed = matches.filter((match) => !isMatchPlayed(match));
+  if (unplayed.length === 0) return session;
+  const firstPendingRound = Math.min(
+    ...unplayed.map((match) => match.round),
+    session.rounds
   );
-  const rounds = new Set([
-    ...Array.from({ length: session.rounds }, (_, index) => index + 1),
-    ...matches.map((match) => match.round),
-  ]);
-  const replacements: Match[] = [];
-  for (const round of [...rounds].sort((a, b) => a - b)) {
-    replacements.push(
-      ...generateSchedule(
-        active,
-        1,
-        session.courts,
-        session.categories,
-        [...keptMatches, ...replacements],
-        round
-      )
-    );
-  }
-  const scheduledMatches = [...keptMatches, ...replacements].sort(
+  const replacements = generateSchedule(
+    activePlayers(players),
+    session.rounds - firstPendingRound + 1,
+    session.courts,
+    session.categories,
+    completed,
+    firstPendingRound
+  );
+  const scheduledMatches = [...completed, ...replacements].sort(
     (a, b) => a.round - b.round || a.court - b.court
   );
   return {
@@ -404,13 +395,15 @@ export default function App() {
   };
   const selectTab = (nextTab: 'schedule' | 'leaderboard' | 'players') => {
     if (nextTab === 'schedule' && availabilityNeedsRescheduleRef.current && session) {
-      save(fillAvailabilityGaps(session, players));
+      save(rescheduleUnplayedMatches(session, players));
       availabilityNeedsRescheduleRef.current = false;
       setAvailabilityNeedsReschedule(false);
     }
     setTab(nextTab);
   };
   const generate = () => {
+    availabilityNeedsRescheduleRef.current = false;
+    setAvailabilityNeedsReschedule(false);
     const active = activePlayers(players);
     const ms = generateSchedule(active, rounds, courts, selected);
     save({
@@ -453,6 +446,8 @@ export default function App() {
     setRoomInput(nextRoom);
     if (nextRoom !== roomId.trim()) {
       setSession(null);
+      availabilityNeedsRescheduleRef.current = false;
+      setAvailabilityNeedsReschedule(false);
       clearLegacySession();
       setRoomId(nextRoom);
     }
@@ -473,6 +468,8 @@ export default function App() {
   const reset = () => {
     if (confirm('Reset current session?')) {
       setSession(null);
+      availabilityNeedsRescheduleRef.current = false;
+      setAvailabilityNeedsReschedule(false);
       if (roomId.trim()) {
         sendLive({ type: 'replace', value: null });
       } else {
@@ -482,32 +479,7 @@ export default function App() {
   };
   const reschedule = () => {
     if (!session || !confirm('Reschedule all unplayed matches? Completed scores will be kept.')) return;
-    const baseMatches = baseMatchesWithScores(session);
-    const completed = baseMatches.filter(isMatchPlayed);
-    const firstPendingRound = Math.min(
-      ...baseMatches
-        .filter((match) => !isMatchPlayed(match))
-        .map((match) => match.round),
-      session.rounds
-    );
-    const replacements = generateSchedule(
-      activePlayers(players),
-      session.rounds - firstPendingRound + 1,
-      session.courts,
-      session.categories,
-      completed,
-      firstPendingRound
-    );
-    const matches = [...completed, ...replacements].sort(
-      (a, b) => a.round - b.round || a.court - b.court
-    );
-    save({
-      ...session,
-      matches,
-      baseMatches: matches,
-      players,
-      stats: statsForMatches(matches, players),
-    });
+    save(rescheduleUnplayedMatches(session, players));
   };
   const visibleSession = useMemo(() => (session ? pruneInactivePlayers(session, players) : null), [session, players]);
   const hasUnplayedMatches = !!session &&
@@ -901,8 +873,8 @@ function Players({
         {!readOnly && hasSession && (
           <p className="notice">
             {availabilityNeedsReschedule
-              ? 'Availability changed. Select Schedule now to fill open courts.'
-              : 'Change availability for as many players as needed, then select Schedule to fill open courts. Completed matches and other scheduled matches stay unchanged.'}
+              ? 'Availability changed. Select Schedule now to reschedule unplayed matches.'
+              : 'Change availability for as many players as needed, then select Schedule to reschedule unplayed matches. Completed matches and scores stay unchanged.'}
           </p>
         )}
       </div>
