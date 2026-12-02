@@ -171,6 +171,7 @@ export default function App() {
   const [selected, setSelected] = useState<Category[]>(cats);
   const [tab, setTab] = useState<'schedule' | 'leaderboard' | 'players'>('schedule');
   const [availabilityNeedsReschedule, setAvailabilityNeedsReschedule] = useState(false);
+  const availabilityNeedsRescheduleRef = useRef(false);
   const [roomId, setRoomId] = useState(() => new URLSearchParams(location.search).get('room') ?? '');
   const [roomInput, setRoomInput] = useState(() => new URLSearchParams(location.search).get('room') ?? '');
   const [liveStatus, setLiveStatus] = useState<LiveStatus>('disconnected');
@@ -387,7 +388,6 @@ export default function App() {
     const availabilityChanged = next.some(
       (player, index) =>
         index < players.length &&
-        player.name === players[index].name &&
         Boolean(players[index].disabled) !== Boolean(player.disabled)
     );
     setPlayers(next);
@@ -396,12 +396,16 @@ export default function App() {
       setSession(merged);
       if (!roomId.trim()) saveSession(merged);
       sendLive({ type: 'replace', value: merged });
-      if (availabilityChanged) setAvailabilityNeedsReschedule(true);
+      if (availabilityChanged) {
+        availabilityNeedsRescheduleRef.current = true;
+        setAvailabilityNeedsReschedule(true);
+      }
     }
   };
   const selectTab = (nextTab: 'schedule' | 'leaderboard' | 'players') => {
-    if (nextTab === 'schedule' && availabilityNeedsReschedule && session) {
+    if (nextTab === 'schedule' && availabilityNeedsRescheduleRef.current && session) {
       save(fillAvailabilityGaps(session, players));
+      availabilityNeedsRescheduleRef.current = false;
       setAvailabilityNeedsReschedule(false);
     }
     setTab(nextTab);
@@ -664,6 +668,7 @@ export default function App() {
             onChange={updatePlayers}
             hasSession={!!session}
             readOnly={viewerMode}
+            availabilityNeedsReschedule={availabilityNeedsReschedule}
           />
         )}
       </main>
@@ -869,11 +874,13 @@ function Players({
   onChange,
   hasSession,
   readOnly,
+  availabilityNeedsReschedule,
 }: {
   players: Player[];
   onChange: (players: Player[]) => void;
   hasSession: boolean;
   readOnly: boolean;
+  availabilityNeedsReschedule: boolean;
 }) {
   const update = (index: number, changes: Partial<Player>) =>
     onChange(players.map((player, i) => (i === index ? { ...player, ...changes } : player)));
@@ -891,7 +898,13 @@ function Players({
             ? 'Viewing the player roster. Only the editor can make changes.'
             : 'Roster changes are saved with the session. New rooms start with the currently deployed roster.'}
         </p>
-        {!readOnly && hasSession && <p className="notice">Change availability for as many players as needed, then select Schedule to fill open courts. Completed matches and other scheduled matches stay unchanged.</p>}
+        {!readOnly && hasSession && (
+          <p className="notice">
+            {availabilityNeedsReschedule
+              ? 'Availability changed. Select Schedule now to fill open courts.'
+              : 'Change availability for as many players as needed, then select Schedule to fill open courts. Completed matches and other scheduled matches stay unchanged.'}
+          </p>
+        )}
       </div>
       <div className="players">
         {players.map((p, index) => (
