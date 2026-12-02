@@ -96,6 +96,42 @@ function pruneInactivePlayers(session: Session, players: Player[]): Session {
     .filter((match): match is Match => match !== null);
   return { ...session, matches, baseMatches, stats: statsForMatches(matches, activePlayers(players)) };
 }
+function fillAvailabilityGaps(session: Session, players: Player[]): Session {
+  const active = activePlayers(players);
+  const activeNames = new Set(active.map((player) => player.name));
+  const matches = baseMatchesWithScores(session);
+  const keptMatches = matches.filter(
+    (match) =>
+      isMatchPlayed(match) ||
+      [...match.teamA, ...match.teamB].every((name) => activeNames.has(name))
+  );
+  const rounds = new Set([
+    ...Array.from({ length: session.rounds }, (_, index) => index + 1),
+    ...matches.map((match) => match.round),
+  ]);
+  const replacements: Match[] = [];
+  for (const round of [...rounds].sort((a, b) => a - b)) {
+    replacements.push(
+      ...generateSchedule(
+        active,
+        1,
+        session.courts,
+        session.categories,
+        [...keptMatches, ...replacements],
+        round
+      )
+    );
+  }
+  const scheduledMatches = [...keptMatches, ...replacements].sort(
+    (a, b) => a.round - b.round || a.court - b.court
+  );
+  return {
+    ...session,
+    matches: scheduledMatches,
+    baseMatches: scheduledMatches,
+    stats: statsForMatches(scheduledMatches, players),
+  };
+}
 function statsForMatches(ms: Match[], players: Player[]) {
   const names = new Set(players.map((p) => p.name));
   ms.forEach((m) => [...m.teamA, ...m.teamB].forEach((name) => names.add(name)));
@@ -347,12 +383,23 @@ export default function App() {
     sendLive({ type: 'replace', value: full });
   };
   const updatePlayers = (next: Player[]) => {
+    const previousAvailability = new Map(
+      players.map((player) => [player.name, Boolean(player.disabled)])
+    );
+    const availabilityChanged = next.some(
+      (player) =>
+        previousAvailability.has(player.name) &&
+        previousAvailability.get(player.name) !== Boolean(player.disabled)
+    );
     setPlayers(next);
     if (session) {
-      const merged = { ...session, players: next };
+      const merged = availabilityChanged
+        ? fillAvailabilityGaps({ ...session, players: next }, next)
+        : { ...session, players: next };
       setSession(merged);
       if (!roomId.trim()) saveSession(merged);
       sendLive({ type: 'replace', value: merged });
+      if (availabilityChanged) setTab('schedule');
     }
   };
   const generate = () => {
@@ -840,7 +887,7 @@ function Players({
             ? 'Viewing the player roster. Only the editor can make changes.'
             : 'Roster changes are saved with the session. New rooms start with the currently deployed roster.'}
         </p>
-        {!readOnly && hasSession && <p className="notice">Completed matches stay unchanged. Use Reschedule to update unplayed games after changing player availability.</p>}
+        {!readOnly && hasSession && <p className="notice">Changing player availability automatically fills open courts and returns to Schedule. Completed matches and other scheduled matches stay unchanged.</p>}
       </div>
       <div className="players">
         {players.map((p, index) => (

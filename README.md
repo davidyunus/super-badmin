@@ -33,6 +33,7 @@ Edit `src/data/players.json`. Each player has only `name`, `rating`, and `gender
 - Basic playing-load/rest balancing
 - Score entry
 - Reschedule unplayed matches while preserving completed scores
+- Changing player availability automatically fills open courts while preserving completed and unaffected matches
 - PDLUP-style W/L, point differential and points-for leaderboard
 - localStorage persistence
 
