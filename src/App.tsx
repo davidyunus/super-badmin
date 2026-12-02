@@ -170,6 +170,7 @@ export default function App() {
   const [courts, setCourts] = useState(3);
   const [selected, setSelected] = useState<Category[]>(cats);
   const [tab, setTab] = useState<'schedule' | 'leaderboard' | 'players'>('schedule');
+  const [availabilityNeedsReschedule, setAvailabilityNeedsReschedule] = useState(false);
   const [roomId, setRoomId] = useState(() => new URLSearchParams(location.search).get('room') ?? '');
   const [roomInput, setRoomInput] = useState(() => new URLSearchParams(location.search).get('room') ?? '');
   const [liveStatus, setLiveStatus] = useState<LiveStatus>('disconnected');
@@ -383,24 +384,27 @@ export default function App() {
     sendLive({ type: 'replace', value: full });
   };
   const updatePlayers = (next: Player[]) => {
-    const previousAvailability = new Map(
-      players.map((player) => [player.name, Boolean(player.disabled)])
-    );
     const availabilityChanged = next.some(
-      (player) =>
-        previousAvailability.has(player.name) &&
-        previousAvailability.get(player.name) !== Boolean(player.disabled)
+      (player, index) =>
+        index < players.length &&
+        player.name === players[index].name &&
+        Boolean(players[index].disabled) !== Boolean(player.disabled)
     );
     setPlayers(next);
     if (session) {
-      const merged = availabilityChanged
-        ? fillAvailabilityGaps({ ...session, players: next }, next)
-        : { ...session, players: next };
+      const merged = { ...session, players: next };
       setSession(merged);
       if (!roomId.trim()) saveSession(merged);
       sendLive({ type: 'replace', value: merged });
-      if (availabilityChanged) setTab('schedule');
+      if (availabilityChanged) setAvailabilityNeedsReschedule(true);
     }
+  };
+  const selectTab = (nextTab: 'schedule' | 'leaderboard' | 'players') => {
+    if (nextTab === 'schedule' && availabilityNeedsReschedule && session) {
+      save(fillAvailabilityGaps(session, players));
+      setAvailabilityNeedsReschedule(false);
+    }
+    setTab(nextTab);
   };
   const generate = () => {
     const active = activePlayers(players);
@@ -571,7 +575,7 @@ export default function App() {
       </header>
       <nav>
         {(['schedule', 'leaderboard', 'players'] as const).map((x) => (
-          <button className={tab === x ? 'active' : ''} onClick={() => setTab(x)} key={x}>
+          <button className={tab === x ? 'active' : ''} onClick={() => selectTab(x)} key={x}>
             {x}
           </button>
         ))}
@@ -887,7 +891,7 @@ function Players({
             ? 'Viewing the player roster. Only the editor can make changes.'
             : 'Roster changes are saved with the session. New rooms start with the currently deployed roster.'}
         </p>
-        {!readOnly && hasSession && <p className="notice">Changing player availability automatically fills open courts and returns to Schedule. Completed matches and other scheduled matches stay unchanged.</p>}
+        {!readOnly && hasSession && <p className="notice">Change availability for as many players as needed, then select Schedule to fill open courts. Completed matches and other scheduled matches stay unchanged.</p>}
       </div>
       <div className="players">
         {players.map((p, index) => (
