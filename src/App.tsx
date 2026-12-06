@@ -7,12 +7,59 @@ import {
   clearLegacySession,
   clearSession,
   emptyStats,
-  loadPlayers,
   loadSession,
-  savePlayers,
   saveSession,
 } from './utils/storage';
 const cats: Category[] = ['MD', 'XD', 'WD', 'Random'];
+const CONNECTION_TIMEOUT_MS = 15_000;
+const HEARTBEAT_INTERVAL_MS = 20_000;
+const HEARTBEAT_TIMEOUT_MS = 15_000;
+interface PendingScore {
+  requestId: string;
+  sessionId: string;
+  matchId: string;
+  scoreA: number;
+  scoreB: number;
+}
+function pendingScoresKey(roomId: string) {
+  return `super-badmin-pending-scores-v1:${roomId}`;
+}
+function isPendingScore(value: unknown): value is PendingScore {
+  if (!value || typeof value !== 'object') return false;
+  const score = value as Partial<PendingScore>;
+  return (
+    typeof score.requestId === 'string' &&
+    typeof score.sessionId === 'string' &&
+    typeof score.matchId === 'string' &&
+    typeof score.scoreA === 'number' &&
+    Number.isFinite(score.scoreA) &&
+    score.scoreA >= 0 &&
+    typeof score.scoreB === 'number' &&
+    Number.isFinite(score.scoreB) &&
+    score.scoreB >= 0
+  );
+}
+function sessionWithPendingScores(
+  session: Session,
+  pendingScores: PendingScore[],
+  players: Player[]
+): Session {
+  const scores = new Map(pendingScores.map((score) => [score.matchId, score]));
+  const applyScores = (matches: Match[]) =>
+    matches.map((match) => {
+      const score = scores.get(match.id);
+      return score?.sessionId === session.id
+        ? { ...match, scoreA: score.scoreA, scoreB: score.scoreB }
+        : match;
+    });
+  const matches = applyScores(session.matches);
+  return {
+    ...session,
+    matches,
+    baseMatches: applyScores(session.baseMatches ?? session.matches),
+    stats: statsForMatches(matches, players),
+  };
+}
 function activePlayers(players: Player[]) {
   return players.filter((p) => !p.disabled);
 }
@@ -49,6 +96,33 @@ function pruneInactivePlayers(session: Session, players: Player[]): Session {
     .filter((match): match is Match => match !== null);
   return { ...session, matches, baseMatches, stats: statsForMatches(matches, activePlayers(players)) };
 }
+function rescheduleUnplayedMatches(session: Session, players: Player[]): Session {
+  const matches = baseMatchesWithScores(session);
+  const completed = matches.filter(isMatchPlayed);
+  const unplayed = matches.filter((match) => !isMatchPlayed(match));
+  if (unplayed.length === 0) return session;
+  const firstPendingRound = Math.min(
+    ...unplayed.map((match) => match.round),
+    session.rounds
+  );
+  const replacements = generateSchedule(
+    activePlayers(players),
+    session.rounds - firstPendingRound + 1,
+    session.courts,
+    session.categories,
+    completed,
+    firstPendingRound
+  );
+  const scheduledMatches = [...completed, ...replacements].sort(
+    (a, b) => a.round - b.round || a.court - b.court
+  );
+  return {
+    ...session,
+    matches: scheduledMatches,
+    baseMatches: scheduledMatches,
+    stats: statsForMatches(scheduledMatches, players),
+  };
+}
 function statsForMatches(ms: Match[], players: Player[]) {
   const names = new Set(players.map((p) => p.name));
   ms.forEach((m) => [...m.teamA, ...m.teamB].forEach((name) => names.add(name)));
@@ -80,66 +154,220 @@ export default function App() {
   const [session, setSession] = useState<Session | null>(() =>
     new URLSearchParams(location.search).get('room')?.trim() ? null : loadSession()
   );
-  const [players, setPlayers] = useState<Player[]>(() => loadPlayers(playersData as Player[]));
+  const [players, setPlayers] = useState<Player[]>(
+    () => session?.players ?? (playersData as Player[])
+  );
   const [rounds, setRounds] = useState(20);
   const [courts, setCourts] = useState(3);
   const [selected, setSelected] = useState<Category[]>(cats);
   const [tab, setTab] = useState<'schedule' | 'leaderboard' | 'players'>('schedule');
+  const [availabilityNeedsReschedule, setAvailabilityNeedsReschedule] = useState(false);
+  const availabilityNeedsRescheduleRef = useRef(false);
   const [roomId, setRoomId] = useState(() => new URLSearchParams(location.search).get('room') ?? '');
   const [roomInput, setRoomInput] = useState(() => new URLSearchParams(location.search).get('room') ?? '');
   const [liveStatus, setLiveStatus] = useState<LiveStatus>('disconnected');
+  const [pendingScoreCount, setPendingScoreCount] = useState(0);
+  const [syncError, setSyncError] = useState('');
+  const pendingScores = useRef<PendingScore[]>([]);
   const socket = useRef<WebSocket | null>(null);
-  const playersRef = useRef(players);
-  playersRef.current = players;
   const didInitialScheduleScroll = useRef(false);
   useEffect(() => {
     if (!roomId.trim()) {
       setLiveStatus('disconnected');
+      setPendingScoreCount(0);
       return;
     }
     clearLegacySession();
     setSession(null);
-    setLiveStatus('connecting');
-    const connection = new WebSocket(liveSocketUrl(roomId.trim()));
-    socket.current = connection;
-    connection.onopen = () => {
-      if (socket.current === connection) setLiveStatus('connected');
-    };
-    connection.onmessage = (event) => {
-      if (socket.current !== connection) return;
-      const message = JSON.parse(event.data) as { type: string; value?: Session | null };
-      if (message.type !== 'state') return;
-      if (!message.value) {
-        setSession(null);
+    let disposed = false;
+    let reconnectTimer: number | undefined;
+    let reconnectAttempt = 0;
+    try {
+      const stored = localStorage.getItem(pendingScoresKey(roomId.trim()));
+      const parsed: unknown = stored ? JSON.parse(stored) : [];
+      if (!Array.isArray(parsed) || !parsed.every(isPendingScore)) {
+        throw new Error('Pending score data is invalid.');
+      }
+      pendingScores.current = parsed;
+      setPendingScoreCount(parsed.length);
+      setSyncError('');
+    } catch (error) {
+      pendingScores.current = [];
+      setPendingScoreCount(0);
+      setSyncError(
+        error instanceof Error ? `Could not restore unsynced scores: ${error.message}` : 'Could not restore unsynced scores.'
+      );
+    }
+    const connect = () => {
+      if (disposed) return;
+      setLiveStatus('connecting');
+      let connection: WebSocket;
+      try {
+        connection = new WebSocket(liveSocketUrl(roomId.trim()));
+      } catch (error) {
+        setSyncError(error instanceof Error ? error.message : 'Could not connect to the live session.');
+        scheduleReconnect();
         return;
       }
-      const baseMatches = message.value.baseMatches ?? message.value.matches;
-      const nextPlayers = message.value.players ?? playersRef.current;
-      const next = {
-        ...message.value,
-        players: nextPlayers,
-        baseMatches,
-        stats: statsForMatches(message.value.matches, nextPlayers),
+      socket.current = connection;
+      let receivedInitialState = false;
+      let heartbeatInterval: number | undefined;
+      let heartbeatTimeout: number | undefined;
+      const connectionTimeout = window.setTimeout(() => {
+        if (connection.readyState === WebSocket.CONNECTING) {
+          setLiveStatus('disconnected');
+          connection.close();
+        }
+      }, CONNECTION_TIMEOUT_MS);
+      const clearConnectionTimers = () => {
+        window.clearTimeout(connectionTimeout);
+        if (heartbeatInterval !== undefined) window.clearInterval(heartbeatInterval);
+        if (heartbeatTimeout !== undefined) window.clearTimeout(heartbeatTimeout);
       };
-      setPlayers(nextPlayers);
-      if (!viewerMode) savePlayers(nextPlayers);
-      setSession(next);
+      connection.onopen = () => {
+        if (socket.current !== connection) return;
+        window.clearTimeout(connectionTimeout);
+        setLiveStatus('connected');
+        reconnectAttempt = 0;
+        heartbeatInterval = window.setInterval(() => {
+          if (connection.readyState !== WebSocket.OPEN) return;
+          if (heartbeatTimeout !== undefined) {
+            connection.close();
+            return;
+          }
+          try {
+            connection.send(JSON.stringify({ type: 'ping' }));
+            heartbeatTimeout = window.setTimeout(() => {
+              heartbeatTimeout = undefined;
+              if (socket.current === connection) {
+                setLiveStatus('disconnected');
+                connection.close();
+              }
+            }, HEARTBEAT_TIMEOUT_MS);
+          } catch {
+            setLiveStatus('disconnected');
+            connection.close();
+          }
+        }, HEARTBEAT_INTERVAL_MS);
+      };
+      connection.onmessage = (event) => {
+        if (socket.current !== connection) return;
+        let message: { type: string; value?: Session | null; requestId?: string; message?: string };
+        try {
+          message = JSON.parse(event.data) as typeof message;
+        } catch {
+          setSyncError('Received an unreadable response from the live session.');
+          return;
+        }
+        if (message.type === 'pong') {
+          if (heartbeatTimeout !== undefined) {
+            window.clearTimeout(heartbeatTimeout);
+            heartbeatTimeout = undefined;
+          }
+          return;
+        }
+        if (message.type === 'ack' && message.requestId) {
+          const nextPending = pendingScores.current.filter(
+            (score) => score.requestId !== message.requestId
+          );
+          pendingScores.current = nextPending;
+          setPendingScoreCount(nextPending.length);
+          try {
+            localStorage.setItem(pendingScoresKey(roomId.trim()), JSON.stringify(nextPending));
+            if (nextPending.length === 0) setSyncError('');
+          } catch (error) {
+            setSyncError(
+              error instanceof Error ? `Saved, but could not clear the local retry queue: ${error.message}` : 'Saved, but could not clear the local retry queue.'
+            );
+          }
+          return;
+        }
+        if (message.type === 'error') {
+          setSyncError(message.message || 'The live session rejected a score update.');
+          return;
+        }
+        if (message.type !== 'state') return;
+        if (!message.value) {
+          setPlayers(playersData as Player[]);
+          setSession(null);
+        } else {
+          const nextPlayers = message.value.players ?? (playersData as Player[]);
+          const next = sessionWithPendingScores(
+            message.value,
+            pendingScores.current,
+            nextPlayers
+          );
+          setPlayers(nextPlayers);
+          setSession(next);
+        }
+        if (!receivedInitialState) {
+          receivedInitialState = true;
+          for (const score of pendingScores.current) {
+            if (score.sessionId === message.value?.id) {
+              try {
+                connection.send(JSON.stringify({ type: 'score', ...score }));
+              } catch (error) {
+                setSyncError(
+                  error instanceof Error ? `Could not retry score: ${error.message}` : 'Could not retry score.'
+                );
+              }
+            }
+          }
+        }
+      };
+      connection.onerror = () => {
+        if (socket.current !== connection) return;
+        setLiveStatus('disconnected');
+        connection.close();
+      };
+      connection.onclose = () => {
+        clearConnectionTimers();
+        if (socket.current !== connection) return;
+        socket.current = null;
+        setLiveStatus('disconnected');
+        scheduleReconnect();
+      };
     };
-    connection.onerror = () => {
-      if (socket.current === connection) setLiveStatus('disconnected');
+    const scheduleReconnect = () => {
+      if (disposed || reconnectTimer !== undefined) return;
+      const delay = Math.min(1000 * 2 ** reconnectAttempt, 30000);
+      reconnectAttempt++;
+      reconnectTimer = window.setTimeout(() => {
+        reconnectTimer = undefined;
+        connect();
+      }, delay);
     };
-    connection.onclose = () => {
-      if (socket.current !== connection) return;
-      socket.current = null;
-      setLiveStatus('disconnected');
-    };
+    connect();
     return () => {
-      connection.close();
-      if (socket.current === connection) socket.current = null;
+      disposed = true;
+      if (reconnectTimer !== undefined) window.clearTimeout(reconnectTimer);
+      socket.current?.close();
+      socket.current = null;
     };
   }, [roomId, viewerMode]);
   const sendLive = (message: LiveMessage) => {
     if (socket.current?.readyState === WebSocket.OPEN) socket.current.send(JSON.stringify(message));
+  };
+  const queueLiveScore = (score: PendingScore) => {
+    const nextPending = [...pendingScores.current, score];
+    pendingScores.current = nextPending;
+    setPendingScoreCount(nextPending.length);
+    try {
+      localStorage.setItem(pendingScoresKey(roomId.trim()), JSON.stringify(nextPending));
+    } catch (error) {
+      setSyncError(
+        error instanceof Error ? `Score is not safely queued for retry: ${error.message}` : 'Score is not safely queued for retry.'
+      );
+    }
+    if (socket.current?.readyState === WebSocket.OPEN) {
+      try {
+        socket.current.send(JSON.stringify({ type: 'score', ...score }));
+      } catch (error) {
+        setSyncError(
+          error instanceof Error ? `Could not send score: ${error.message}` : 'Could not send score.'
+        );
+      }
+    }
   };
   const save = (s: Session) => {
     const full = { ...s, players, baseMatches: s.baseMatches ?? s.matches };
@@ -148,16 +376,34 @@ export default function App() {
     sendLive({ type: 'replace', value: full });
   };
   const updatePlayers = (next: Player[]) => {
+    const availabilityChanged = next.some(
+      (player, index) =>
+        index < players.length &&
+        Boolean(players[index].disabled) !== Boolean(player.disabled)
+    );
     setPlayers(next);
-    savePlayers(next);
     if (session) {
       const merged = { ...session, players: next };
       setSession(merged);
       if (!roomId.trim()) saveSession(merged);
       sendLive({ type: 'replace', value: merged });
+      if (availabilityChanged) {
+        availabilityNeedsRescheduleRef.current = true;
+        setAvailabilityNeedsReschedule(true);
+      }
     }
   };
+  const selectTab = (nextTab: 'schedule' | 'leaderboard' | 'players') => {
+    if (nextTab === 'schedule' && availabilityNeedsRescheduleRef.current && session) {
+      save(rescheduleUnplayedMatches(session, players));
+      availabilityNeedsRescheduleRef.current = false;
+      setAvailabilityNeedsReschedule(false);
+    }
+    setTab(nextTab);
+  };
   const generate = () => {
+    availabilityNeedsRescheduleRef.current = false;
+    setAvailabilityNeedsReschedule(false);
     const active = activePlayers(players);
     const ms = generateSchedule(active, rounds, courts, selected);
     save({
@@ -184,7 +430,15 @@ export default function App() {
     };
     setSession(next);
     if (!roomId.trim()) saveSession(next);
-    sendLive({ type: 'score', matchId: id, scoreA: a, scoreB: b });
+    if (roomId.trim()) {
+      queueLiveScore({
+        requestId: crypto.randomUUID(),
+        sessionId: session.id,
+        matchId: id,
+        scoreA: a,
+        scoreB: b,
+      });
+    }
   };
   const joinRoom = () => {
     const nextRoom = roomInput.trim().replace(/[^A-Za-z0-9_-]/g, '');
@@ -192,6 +446,8 @@ export default function App() {
     setRoomInput(nextRoom);
     if (nextRoom !== roomId.trim()) {
       setSession(null);
+      availabilityNeedsRescheduleRef.current = false;
+      setAvailabilityNeedsReschedule(false);
       clearLegacySession();
       setRoomId(nextRoom);
     }
@@ -212,6 +468,8 @@ export default function App() {
   const reset = () => {
     if (confirm('Reset current session?')) {
       setSession(null);
+      availabilityNeedsRescheduleRef.current = false;
+      setAvailabilityNeedsReschedule(false);
       if (roomId.trim()) {
         sendLive({ type: 'replace', value: null });
       } else {
@@ -221,38 +479,20 @@ export default function App() {
   };
   const reschedule = () => {
     if (!session || !confirm('Reschedule all unplayed matches? Completed scores will be kept.')) return;
-    const baseMatches = baseMatchesWithScores(session);
-    const completed = baseMatches.filter(isMatchPlayed);
-    const firstPendingRound = Math.min(
-      ...baseMatches
-        .filter((match) => !isMatchPlayed(match))
-        .map((match) => match.round),
-      session.rounds
-    );
-    const replacements = generateSchedule(
-      activePlayers(players),
-      session.rounds - firstPendingRound + 1,
-      session.courts,
-      session.categories,
-      completed,
-      firstPendingRound
-    );
-    const matches = [...completed, ...replacements].sort(
-      (a, b) => a.round - b.round || a.court - b.court
-    );
-    save({
-      ...session,
-      matches,
-      baseMatches: matches,
-      players,
-      stats: statsForMatches(matches, players),
-    });
+    save(rescheduleUnplayedMatches(session, players));
   };
   const visibleSession = useMemo(() => (session ? pruneInactivePlayers(session, players) : null), [session, players]);
   const hasUnplayedMatches = !!session &&
     (session.baseMatches ?? session.matches).some(
       (match) => !isMatchPlayed(match)
     );
+  const liveStatusText = viewerMode
+    ? roomId
+      ? `Viewer · ${liveStatus} · ${roomId}`
+      : 'Viewer · Local session'
+    : roomId
+      ? `${liveStatus} · ${roomId}${pendingScoreCount ? ` · ${pendingScoreCount} unsynced` : ''}${syncError ? ' · save error' : ''}`
+      : 'Editor · Local session';
   useEffect(() => {
     if (!visibleSession || tab !== 'schedule' || didInitialScheduleScroll.current) return;
     didInitialScheduleScroll.current = true;
@@ -270,43 +510,48 @@ export default function App() {
   return (
     <div className="app">
       <header>
-        <div>
+        <div className="brand">
           <b>🏸 SUPER-BADMIN</b>
           <small>Casual badminton matchmaker</small>
         </div>
-        <div className="live-status">
-          {viewerMode ? `Viewer · ${roomId || 'Local session'}` : roomId ? `${liveStatus} · ${roomId}` : 'Editor · Local session'}
+        <div
+          className={`live-status ${roomId ? liveStatus : ''}${!viewerMode && syncError ? ' sync-error' : ''}`}
+          title={syncError || undefined}
+        >
+          {liveStatusText}
         </div>
-        {roomId.trim() && (
-          <button className="mode-toggle" onClick={toggleViewerMode}>
-            Switch to {viewerMode ? 'editor' : 'viewer'}
-          </button>
-        )}
-        {!viewerMode && session && (
-          <>
-            <button
-              className="reschedule"
-              onClick={reschedule}
-              disabled={
-                !hasUnplayedMatches ||
-                (!!roomId.trim() && liveStatus !== 'connected')
-              }
-            >
-              Reschedule
+        <div className="header-actions">
+          {roomId.trim() && (
+            <button className="mode-toggle" onClick={toggleViewerMode}>
+              Switch to {viewerMode ? 'editor' : 'viewer'}
             </button>
-            <button
-              className="danger"
-              onClick={reset}
-              disabled={!!roomId.trim() && liveStatus !== 'connected'}
-            >
-              Reset
-            </button>
-          </>
-        )}
+          )}
+          {!viewerMode && session && (
+            <>
+              <button
+                className="reschedule"
+                onClick={reschedule}
+                disabled={
+                  !hasUnplayedMatches ||
+                  (!!roomId.trim() && liveStatus !== 'connected')
+                }
+              >
+                Reschedule
+              </button>
+              <button
+                className="danger"
+                onClick={reset}
+                disabled={!!roomId.trim() && liveStatus !== 'connected'}
+              >
+                Reset
+              </button>
+            </>
+          )}
+        </div>
       </header>
       <nav>
         {(['schedule', 'leaderboard', 'players'] as const).map((x) => (
-          <button className={tab === x ? 'active' : ''} onClick={() => setTab(x)} key={x}>
+          <button className={tab === x ? 'active' : ''} onClick={() => selectTab(x)} key={x}>
             {x}
           </button>
         ))}
@@ -395,6 +640,7 @@ export default function App() {
             onChange={updatePlayers}
             hasSession={!!session}
             readOnly={viewerMode}
+            availabilityNeedsReschedule={availabilityNeedsReschedule}
           />
         )}
       </main>
@@ -600,11 +846,13 @@ function Players({
   onChange,
   hasSession,
   readOnly,
+  availabilityNeedsReschedule,
 }: {
   players: Player[];
   onChange: (players: Player[]) => void;
   hasSession: boolean;
   readOnly: boolean;
+  availabilityNeedsReschedule: boolean;
 }) {
   const update = (index: number, changes: Partial<Player>) =>
     onChange(players.map((player, i) => (i === index ? { ...player, ...changes } : player)));
@@ -620,9 +868,15 @@ function Players({
         <p>
           {readOnly
             ? 'Viewing the player roster. Only the editor can make changes.'
-            : 'Changes are saved in this browser and apply when you generate or reschedule a session.'}
+            : 'Roster changes are saved with the session. New rooms start with the currently deployed roster.'}
         </p>
-        {!readOnly && hasSession && <p className="notice">Completed matches stay unchanged. Use Reschedule to update unplayed games after changing player availability.</p>}
+        {!readOnly && hasSession && (
+          <p className="notice">
+            {availabilityNeedsReschedule
+              ? 'Availability changed. Select Schedule now to reschedule unplayed matches.'
+              : 'Change availability for as many players as needed, then select Schedule to reschedule unplayed matches. Completed matches and scores stay unchanged.'}
+          </p>
+        )}
       </div>
       <div className="players">
         {players.map((p, index) => (

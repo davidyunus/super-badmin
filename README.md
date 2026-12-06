@@ -6,7 +6,7 @@ Badminton session scheduler with optional shared live scoring.
 - React + TypeScript
 - Vite
 - JSON roster
-- localStorage for local sessions/results and player preferences
+- localStorage for local sessions/results
 - Cloudflare Worker + Durable Object for shared live sessions
 
 ## Run
@@ -33,6 +33,7 @@ Edit `src/data/players.json`. Each player has only `name`, `rating`, and `gender
 - Basic playing-load/rest balancing
 - Score entry
 - Reschedule unplayed matches while preserving completed scores
+- Changing player availability and selecting Schedule reschedules unplayed matches while preserving completed matches and scores
 - PDLUP-style W/L, point differential and points-for leaderboard
 - localStorage persistence
 
@@ -51,6 +52,12 @@ authentication if viewers must be prevented from changing room data directly.
 Enter the same room code on each device, or use the **Shared room** field to
 join an existing room.
 
+Shared score changes are kept in the editor's browser until the Worker confirms
+they have been saved. Unconfirmed changes are retried after reconnecting and
+shown as unsynced in the connection status. The app checks live connections
+with a heartbeat and reconnects when a connection stops responding. Deploy the
+updated Worker and frontend together for this behavior.
+
 For local development, run the Worker and frontend in separate terminals:
 
 ```bash
@@ -58,12 +65,16 @@ npm run worker:dev
 npm run dev
 ```
 
-The deployed frontend uses the live Worker automatically. To use another Worker URL, set `VITE_LIVE_API_URL` before building.
+The deployed frontend connects to `https://api.davidyunus.dev`; to use another
+Worker URL, set `VITE_LIVE_API_URL` before building. The Worker custom domain is
+declared in `wrangler.toml`.
 
-Shared room state is stored by the Worker and is authoritative while a room is
-joined. Resetting a shared session clears that room for every connected device.
-Local sessions and player preferences remain in localStorage; shared sessions
-are not cached there.
+Shared room state, including that room's player roster, is stored by the Worker
+and is authoritative while a room is joined. A new room starts with the roster
+from the currently deployed `src/data/players.json`; reopening an existing room
+uses the roster saved with that room's session. Resetting a shared session
+clears that room for every connected device. Local sessions and their player
+rosters remain in localStorage; shared sessions are not cached there.
 
 Worker commands:
 
