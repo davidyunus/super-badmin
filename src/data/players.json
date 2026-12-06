@@ -1,36 +1,31 @@
 [
   {
-    "name": "Franz",
+    "name": "David Sitorus",
+    "rating": 3,
+    "gender": "M"
+  },
+  {
+    "name": "Franz Andel",
     "rating": 5,
     "gender": "M"
   },
   {
-    "name": "MC",
+    "name": "Michael Christian",
     "rating": 4,
     "gender": "M"
   },
   {
-    "name": "zulfadli",
+    "name": "Muhamad Mawardi",
+    "rating": 5,
+    "gender": "M"
+  },
+  {
+    "name": "Winardi Kurniawan",
     "rating": 4,
     "gender": "M"
   },
   {
-    "name": "Winardi",
-    "rating": 4,
-    "gender": "M"
-  },
-  {
-    "name": "Kukuh",
-    "rating": 3,
-    "gender": "M"
-  },
-  {
-    "name": "DavidS",
-    "rating": 3,
-    "gender": "M"
-  },
-  {
-    "name": "Irfan",
+    "name": "Kukuh Kurnianto",
     "rating": 3,
     "gender": "M"
   },
@@ -45,32 +40,82 @@
     "gender": "M"
   },
   {
-    "name": "Daniel",
-    "rating": 3,
-    "gender": "M"
-  },
-  {
-    "name": "Ega",
+    "name": "Zulfadli",
     "rating": 4,
     "gender": "M"
   },
   {
-    "name": "HenryF",
+    "name": "Daniel Christian",
     "rating": 3,
     "gender": "M"
   },
   {
-    "name": "Lisbeth",
+    "name": "David Y",
+    "rating": 4,
+    "gender": "M"
+  },
+  {
+    "name": "Geby",
     "rating": 2,
     "gender": "F"
   },
   {
-    "name": "RB",
+    "name": "Hernanda Bintang",
     "rating": 3,
     "gender": "M"
   },
   {
-    "name": "Handy D",
+    "name": "Gea Margadikara",
+    "rating": 3,
+    "gender": "M"
+  },
+  {
+    "name": "Egha Hafidzal",
+    "rating": 3,
+    "gender": "M"
+  },
+  {
+    "name": "Muhammad Rizqi",
+    "rating": 3,
+    "gender": "M"
+  },
+  {
+    "name": "Henry Fenny",
+    "rating": 3,
+    "gender": "M"
+  },
+  {
+    "name": "Handy Darmawan",
+    "rating": 4,
+    "gender": "M"
+  },
+  {
+    "name": "Daniel Andreano",
+    "rating": 3,
+    "gender": "M"
+  },
+  {
+    "name": "Fiqri Garniwa",
+    "rating": 3,
+    "gender": "M"
+  },
+  {
+    "name": "Mario Viegash",
+    "rating": 3,
+    "gender": "M"
+  },
+  {
+    "name": "Cindy Agustina",
+    "rating": 2,
+    "gender": "F"
+  },
+  {
+    "name": "Anak Putra",
+    "rating": 3,
+    "gender": "M"
+  },
+  {
+    "name": "Ega Prianto",
     "rating": 4,
     "gender": "M"
   },
@@ -85,48 +130,18 @@
     "gender": "M"
   },
   {
-    "name": "Ilham",
-    "rating": 3,
-    "gender": "M"
-  },
-  {
-    "name": "DavidY",
-    "rating": 4,
-    "gender": "M"
-  },
-  {
-    "name": "Rian",
-    "rating": 5,
-    "gender": "M"
-  },
-  {
-    "name": "Bintang",
-    "rating": 3,
-    "gender": "M"
-  },
-  {
-    "name": "Egha",
-    "rating": 3,
-    "gender": "M"
-  },
-  {
-    "name": "Nathan",
-    "rating": 3,
-    "gender": "M"
-  },
-  {
-    "name": "Mario",
-    "rating": 3,
-    "gender": "M"
-  },
-  {
-    "name": "Cindy",
+    "name": "Ayu Isnaini",
     "rating": 2,
     "gender": "F"
   },
   {
-    "name": "Maftuh",
-    "rating": 3,
+    "name": "Hana Kushandini",
+    "rating": 2,
+    "gender": "F"
+  },
+  {
+    "name": "Dwi Arifin",
+    "rating": 4,
     "gender": "M"
   }
 ]
