@@ -815,8 +815,8 @@ function Leaderboard({ players, stats }: { players: Player[]; stats: Record<stri
               {/* <th>R</th> */}
               <th>G</th>
               <th>W-L</th>
-              <th>DIFF</th>
               <th className="points-column" title="Total points scored">Point</th>
+              <th>DIFF</th>
             </tr>
           </thead>
           <tbody>
@@ -831,8 +831,8 @@ function Leaderboard({ players, stats }: { players: Player[]; stats: Record<stri
                 <td>
                   {x.s.wins}-{x.s.losses}
                 </td>
-                <td className={x.s.diff >= 0 ? 'pos' : 'neg'}>{x.s.diff}</td>
                 <td className="points-column">{x.s.pointsFor}</td>
+                <td className={x.s.diff >= 0 ? 'pos' : 'neg'}>{x.s.diff}</td>
               </tr>
             ))}
           </tbody>
